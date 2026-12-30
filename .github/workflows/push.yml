@@ -1,25 +1,75 @@
-on: [pull_request]
 name: PR Checks
+
+on: [pull_request]
+
+permissions:
+  contents: read
+
 jobs:
-  markdown-link-check:
+  # Passing cases. Each job runs the action built from this branch.
+  modified-files:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@main
-    - name: markdown-link-check
-      uses: ./
-      with:
-        modified: 'yes'
-  markdown-link-check-folders:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: markdown-link-check
+        uses: ./
+        with:
+          directory: 'md/dir4, md/dir5'
+          modified: 'yes'
+
+  folders-and-files:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@main
-    - name: markdown-link-check
-      uses: ./
-      with:
-        # Add a test to restrict the test to just dir4 and dir5.
-        directory: './md/dir4, ./md/dir5'
-        file: './md/AdditionalFileTest1.md, ./md/AdditionalFileTest2.md'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: markdown-link-check
+        uses: ./
+        with:
+          directory: './md/dir4, ./md/dir5'
+          file: './md/AdditionalFileTest1.md, ./md/AdditionalFileTest2.md'
+
+  # Failing cases. A link checker that can't fail is worse than none, so these assert the step fails.
+  # v2.2.0 passed all of them because markdown-link-check wasn't on PATH.
+  expect-failure:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: dead links in a directory
+            directory: 'md/dir1'
+            file: ''
+            config: 'mlc_config.json'
+          - name: dead links in an additional file outside the directories
+            directory: 'md/dir4'
+            file: './md/dir1/level-1b.md'
+            config: 'mlc_config.json'
+          - name: invalid configuration file
+            directory: 'md/dir4'
+            file: ''
+            config: 'md/invalid_mlc_config.json'
+    name: expect failure (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: markdown-link-check
+        id: check
+        continue-on-error: true
+        uses: ./
+        with:
+          directory: ${{ matrix.directory }}
+          file: ${{ matrix.file }}
+          config: ${{ matrix.config }}
+      - name: Assert the check failed
+        env:
+          OUTCOME: ${{ steps.check.outcome }}
+        run: |
+          if [ "$OUTCOME" != "failure" ]; then
+            echo "::error::Expected markdown-link-check to fail, but the outcome was ${OUTCOME}."
+            exit 1
+          fi
+
   shellcheck:
-    runs-on: [ubuntu-latest]
+    runs-on: ubuntu-latest
     steps:
-      - uses: 'bewuethr/shellcheck-action@v2'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: shellcheck
+        run: shellcheck entrypoint.sh
