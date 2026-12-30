@@ -26,8 +26,8 @@ jobs:
     env:
       UV_THREADPOOL_SIZE: 128
     steps:
-      - uses: actions/checkout@a5ac7e51b41094c92402da3b24376905380afc29 # v4.1.6
-      - uses: YakDriver/md-check-links@latest
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: YakDriver/md-check-links@v2.3.0
         with:
           quiet: 'yes'
           verbose: 'yes'
@@ -47,6 +47,8 @@ jobs:
 - [Check multiple directories and files](#check-multiple-directories-and-files)
 - [Status code 429: Too many requests](#too-many-requests)
 - [GitHub links failure fix](#github-links-failure-fix)
+- [Command line](#command-line)
+- [Outputs and exit codes](#outputs-and-exit-codes)
 
 ### Custom variables
 You customize the action by using the following variables:
@@ -202,6 +204,42 @@ Use the following `httpHeaders` in your custom configuration file to fix GitHub 
 }
 ```
 
+### Command line
+
+The image published with each release runs the same entrypoint as the action. Pass inputs as long options (`--quiet yes`) or short options (`-q yes`):
+
+| Long | Short |
+|:-----|:------|
+| `--quiet` | `-q` |
+| `--verbose` | `-v` |
+| `--config` | `-c` |
+| `--directory` | `-d` |
+| `--depth` | `-t` |
+| `--modified` | `-m` |
+| `--branch` | `-b` |
+| `--prefix` | `-p` |
+| `--file` | `-f` |
+| `--extension` | `-e` |
+
+```sh
+docker run --rm -v "$PWD:/markdown" -w /markdown ghcr.io/yakdriver/md-check-links:2.3.0 \
+  --config .ci/mlc_config.json \
+  --quiet yes \
+  --directory docs
+```
+
+Set `-w` to the mounted directory so that relative paths, including `file://` replacement patterns in the configuration file, resolve the same way they do in GitHub Actions.
+
+### Outputs and exit codes
+
+The action sets the `mlc_output` output to the checker's output when a check fails, and to a one-line summary otherwise.
+
+| Exit code | Meaning |
+|:----------|:--------|
+| `0` | Every link is alive, or no file matched. |
+| `2` | Bad input, such as a missing directory or file, or `markdown-link-check` isn't installed. |
+| `113` | `markdown-link-check` found dead links or failed, for example on an invalid configuration file. |
+
 ## Example Usage
 
 Consider a workflow file that checks for the status of hyperlinks on push to the main branch,
@@ -217,7 +255,7 @@ jobs:
     runs-on: ubuntu-latest
     # check out the latest version of the code
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v7
 
     # Checks the status of hyperlinks in .md files in verbose mode
     - name: Check links

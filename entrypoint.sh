@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 
-set -eu
+# Runs markdown-link-check over the selected Markdown files and fails when any check fails.
+#
+# Exit codes:
+#   0   every link is alive, or no file matched
+#   2   bad input or missing checker
+#   113 markdown-link-check reported dead links or failed
 
-UV_THREADPOOL_SIZE=128
+set -euo pipefail
 
-npm -g list --depth=1
-echo "::endgroup::"
+export UV_THREADPOOL_SIZE="${UV_THREADPOOL_SIZE:-128}"
 
-declare -a FIND_CALL
-declare -a COMMAND_DIRS COMMAND_FILES
-declare -a COMMAND_FILES
+# Files per markdown-link-check process. One process per file costs a Node.js start each time.
+BATCH_SIZE="${MLC_BATCH_SIZE:-100}"
 
 QUIET=no
 VERBOSE=no
@@ -19,267 +22,191 @@ DEPTH=-1
 MODIFIED=no
 BRANCH=main
 PREFIX=""
-FILE=""
 EXTENSION=".md"
+FILE=""
 
-# Check if the first argument starts with '--'
-if [[ $1 == --* ]]; then
-   # Define the options
-   OPTIONS=q:v:c:d:t:m:b:p:f:e
+die () {
+   echo "ERROR [✖] $*" >&2
+   exit 2
+}
+
+if [[ "${1:-}" == -* ]]; then
+   OPTIONS=q:v:c:d:t:m:b:p:f:e:
    LONGOPTS=quiet:,verbose:,config:,directory:,depth:,modified:,branch:,prefix:,file:,extension:
 
-   # Parse the options
-   PARSED=$(getopt --options=$OPTIONS --longoptions=$LONGOPTS --name "$0" -- "$@")
-   if [[ $? -ne 0 ]]; then
-      exit 2
-   fi
+   PARSED=$(getopt --options="$OPTIONS" --longoptions="$LONGOPTS" --name "$0" -- "$@") || exit 2
    eval set -- "$PARSED"
 
-   # Process the options
    while true; do
       case "$1" in
-         -q|--quiet)
-            QUIET="$2"
-            shift 2
-            ;;
-         -v|--verbose)
-            VERBOSE="$2"
-            shift 2
-            ;;
-         -c|--config)
-            CONFIG="$2"
-            shift 2
-            ;;
-         -f|--directory)
-            DIRECTORY="$2"
-            shift 2
-            ;;
-         -t|--depth)
-            DEPTH="$2"
-            shift 2
-            ;;
-         -m|--modified)
-            MODIFIED="$2"
-            shift 2
-            ;;
-         -b|--branch)
-            BRANCH="$2"
-            shift 2
-            ;;
-         -p|--prefix)
-            PREFIX="$2"
-            shift 2
-            ;;
-         -f|--file)
-            FILE="$2"
-            shift 2
-            ;;
-         -e|--extension)
-            EXTENSION="$2"
-            shift 2
-            ;;                        
-         --)
-            shift
-            break
-            ;;
-         *)
-            echo "Unrecognized option: $1"
-            exit 3
-            ;;
+         -q|--quiet)     QUIET="$2";     shift 2 ;;
+         -v|--verbose)   VERBOSE="$2";   shift 2 ;;
+         -c|--config)    CONFIG="$2";    shift 2 ;;
+         -d|--directory) DIRECTORY="$2"; shift 2 ;;
+         -t|--depth)     DEPTH="$2";     shift 2 ;;
+         -m|--modified)  MODIFIED="$2";  shift 2 ;;
+         -b|--branch)    BRANCH="$2";    shift 2 ;;
+         -p|--prefix)    PREFIX="$2";    shift 2 ;;
+         -f|--file)      FILE="$2";      shift 2 ;;
+         -e|--extension) EXTENSION="$2"; shift 2 ;;
+         --)             shift; break ;;
+         *)              die "Unrecognized option: $1" ;;
       esac
    done
-else
-   QUIET="$1"
-   VERBOSE="$2"
-   CONFIG="$3"
-   DIRECTORY="$4"
-   DEPTH="$5"
-   MODIFIED="$6"
-   BRANCH="$7"
-   PREFIX="$8"
-
-   if [ -z "$9" ]; then
-      EXTENSION=".md"
-   else
-      EXTENSION="$9"
+   if [ "$#" -gt 0 ]; then
+      die "Unexpected arguments: $*"
    fi
-   FILE="${10}"
+else
+   # Positional arguments, in the order action.yml passes them.
+   QUIET="${1:-$QUIET}"
+   VERBOSE="${2:-$VERBOSE}"
+   CONFIG="${3:-$CONFIG}"
+   DIRECTORY="${4:-$DIRECTORY}"
+   DEPTH="${5:-$DEPTH}"
+   MODIFIED="${6:-$MODIFIED}"
+   BRANCH="${7:-$BRANCH}"
+   PREFIX="${8:-}"
+   EXTENSION="${9:-$EXTENSION}"
+   FILE="${10:-}"
 fi
 
+EXTENSION="${EXTENSION:-.md}"
+DIRECTORY="${DIRECTORY:-.}"
+DEPTH="${DEPTH:--1}"
+
+if ! [[ "$DEPTH" =~ ^-?[0-9]+$ ]]; then
+   die "depth must be an integer, got: $DEPTH"
+fi
+
+# An earlier image silently passed every check because markdown-link-check wasn't on PATH. Fail instead.
+if ! MLC_BIN=$(command -v markdown-link-check); then
+   die "markdown-link-check is not on PATH ($PATH)"
+fi
+
+echo "::group::md-check-links settings"
+echo "markdown-link-check: $MLC_BIN $("$MLC_BIN" --version 2>/dev/null)"
+echo "node: $(node --version)"
+echo "QUIET: ${QUIET}"
+echo "VERBOSE: ${VERBOSE}"
+echo "CONFIG: ${CONFIG}"
+echo "DIRECTORY: ${DIRECTORY}"
+echo "DEPTH: ${DEPTH}"
+echo "MODIFIED: ${MODIFIED}"
+echo "BRANCH: ${BRANCH}"
+echo "PREFIX: ${PREFIX}"
+echo "EXTENSION: ${EXTENSION}"
+echo "FILE: ${FILE}"
+echo "::endgroup::"
+
+MLC_ARGS=()
 if [ -f "$CONFIG" ]; then
-   echo -e "Using markdown-link-check configuration file: $CONFIG"
+   echo "Using markdown-link-check configuration file: $CONFIG"
+   MLC_ARGS+=(--config "$CONFIG")
 else
-   echo -e "Cannot find $CONFIG"
-   echo -e "NOTE: See https://github.com/tcort/markdown-link-check#config-file-format to know more about"
-   echo -e "customizing markdown-link-check by using a configuration file."
+   echo "Cannot find $CONFIG"
+   echo "NOTE: See https://github.com/tcort/markdown-link-check#config-file-format to know more about"
+   echo "customizing markdown-link-check by using a configuration file."
+fi
+if [ "$QUIET" = "yes" ]; then
+   MLC_ARGS+=(-q)
+fi
+if [ "$VERBOSE" = "yes" ]; then
+   MLC_ARGS+=(-v)
 fi
 
-FOLDERS=""
-FILES=""
+IFS=', ' read -r -a DIRS <<< "$DIRECTORY"
+for dir in "${DIRS[@]}"; do
+   [ -d "$dir" ] || die "Can't find the directory: $dir"
+done
 
-echo -e "QUIET: ${QUIET}"
-echo -e "VERBOSE: ${VERBOSE}"
-echo -e "DIRECTORY: ${DIRECTORY}"
-echo -e "DEPTH: ${DEPTH}"
-echo -e "MODIFIED: ${MODIFIED}"
-echo -e "BRANCH: ${BRANCH}"
-echo -e "PREFIX: ${PREFIX}"
-echo -e "EXTENSION: ${EXTENSION}"
-echo -e "FILE: ${FILE}"
-
-handle_dirs () {
-
-   IFS=', ' read -r -a DIRLIST <<< "$DIRECTORY"
-
-   for index in "${!DIRLIST[@]}"
-   do
-      if [ ! -d "${DIRLIST[index]}" ]; then
-         echo -e "ERROR [✖] Can't find the directory: ${DIRLIST[index]}"
-         exit 2
-      fi
-      COMMAND_DIRS+=("${DIRLIST[index]}")
-   done
-   FOLDERS="${COMMAND_DIRS[*]}"
-
-}
-
-handle_files () {
-
-   IFS=', ' read -r -a FILELIST <<< "$FILE"
-
-   for index in "${!FILELIST[@]}"
-   do
-      if [ ! -f "${FILELIST[index]}" ]; then
-         echo -e "ERROR [✖] Can't find the file: ${FILELIST[index]}"
-         exit 2
-      fi
-      if [ "$index" == 0 ]; then
-         COMMAND_FILES+=("-wholename ${FILELIST[index]}")
-      else
-         COMMAND_FILES+=("-o -wholename ${FILELIST[index]}")
-      fi
-   done
-   FILES="${COMMAND_FILES[*]}"
-
-}
-
-check_errors () {
-   if [ -e error.txt ] ; then
-      if grep -q "ERROR:" error.txt; then
-         echo -e "=========================> MARKDOWN LINK CHECK <========================="
-         cat error.txt
-         printf "\n"
-         echo -e "========================================================================="
-         exit 113
-      else
-         echo -e "=========================> MARKDOWN LINK CHECK <========================="
-         printf "\n"
-         echo -e "[✔] All links are good!"
-         printf "\n"
-         echo -e "========================================================================="
-      fi
-   else
-      echo -e "All good!"
-   fi
-}
-
-add_options () {
-   if [ -f "$CONFIG" ]; then
-      FIND_CALL+=('--config' "${CONFIG}")
-   fi
-
-   if [ "$QUIET" = "yes" ]; then
-      FIND_CALL+=('-q')
-   fi
-
-   if [ "$VERBOSE" = "yes" ]; then
-      FIND_CALL+=('-v')
-   fi
-}
-
-check_additional_files () {
-   if [ -n "$FILES" ]; then
-      if [ "$DEPTH" -ne -1 ]; then
-         FIND_CALL=('find' ${FOLDERS} '-type' 'f' '(' ${FILES} ')' '-not' '-path' './node_modules/*' '-maxdepth' "${DEPTH}" '-exec' 'markdown-link-check' '{}')
-      else
-         FIND_CALL=('find' ${FOLDERS} '-type' 'f' '(' ${FILES} ')' '-not' '-path' './node_modules/*' '-exec' 'markdown-link-check' '{}')
-      fi
-
-      add_options
-
-      FIND_CALL+=(';')
-
-      set -x
-      "${FIND_CALL[@]}" &>> error.txt
-      set +x
-
-   fi
-}
-
-git config --global --add safe.directory /github/workspace
-
-if [ -z "$EXTENSION" ]; then
-   FOLDERS="."
-else
-   handle_dirs
-fi
-
+EXTRA_FILES=()
 if [ -n "$FILE" ]; then
-   handle_files
+   IFS=', ' read -r -a EXTRA_FILES <<< "$FILE"
+   for f in "${EXTRA_FILES[@]}"; do
+      [ -f "$f" ] || die "Can't find the file: $f"
+   done
 fi
+
+FILES=()
 
 if [ "$MODIFIED" = "yes" ]; then
-
-   echo -e "BRANCH: ${BRANCH}"
-
    git config --global --add safe.directory '*'
-
    git fetch origin "${BRANCH}" --depth=1 > /dev/null
-   MASTER_HASH=$(git rev-parse origin/"${BRANCH}")
+   BASE_HASH=$(git rev-parse "origin/${BRANCH}")
 
-   if [ -z "$FOLDERS" ]; then
-      FOLDERS="."
-   fi
-
-   FIND_CALL=('markdown-link-check')
-
-   add_options
-
-   FOLDER_ARRAY=(${DIRECTORY//,/ })
-   mapfile -t FILE_ARRAY < <( git diff --name-only --diff-filter=AM "$MASTER_HASH" -- "${FOLDER_ARRAY[@]}")
-
-   for i in "${FILE_ARRAY[@]}"
-      do
-         if [ "${i##*.}" == "${EXTENSION#.}" ]; then
-            FIND_CALL+=("${i}")
-            COMMAND="${FIND_CALL[*]}"
-            $COMMAND &>> error.txt || true
-            unset 'FIND_CALL[${#FIND_CALL[@]}-1]'
-         fi
-      done
-
-   check_additional_files
-
-   check_errors
-
+   while IFS= read -r -d '' path; do
+      if [ "${path##*.}" = "${EXTENSION#.}" ]; then
+         FILES+=("$path")
+      fi
+   done < <(git diff -z --name-only --diff-filter=AM "$BASE_HASH" -- "${DIRS[@]}")
 else
-
-   if [ "${DEPTH}" -ne -1 ]; then
-      FIND_CALL=('find' ${FOLDERS} '-name' "${PREFIX}"'*'"${EXTENSION}" '-not' '-path' './node_modules/*' '-maxdepth' "${DEPTH}" '-exec' 'markdown-link-check' '{}')
-   else
-      FIND_CALL=('find' ${FOLDERS} '-name' "${PREFIX}"'*'"${EXTENSION}" '-not' '-path' './node_modules/*' '-exec' 'markdown-link-check' '{}')
+   DEPTH_ARGS=()
+   if [ "$DEPTH" -ne -1 ]; then
+      DEPTH_ARGS=(-maxdepth "$DEPTH")
    fi
 
-   add_options
-
-   FIND_CALL+=(';')
-
-   set -x
-   "${FIND_CALL[@]}" &>> error.txt
-   set +x
-
-   check_additional_files
-
-   check_errors
-
+   while IFS= read -r -d '' path; do
+      FILES+=("$path")
+   done < <(find "${DIRS[@]}" "${DEPTH_ARGS[@]}" -type f -name "${PREFIX}*${EXTENSION}" -not -path '*/node_modules/*' -print0)
 fi
+
+# Additional files are checked wherever they are, not only inside the directories.
+for f in "${EXTRA_FILES[@]}"; do
+   FILES+=("$f")
+done
+
+OUTPUT=$(mktemp)
+trap 'rm -f "$OUTPUT"' EXIT
+
+write_output () {
+   if [ -n "${GITHUB_OUTPUT:-}" ]; then
+      local delimiter
+      delimiter="MLC_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+      {
+         echo "mlc_output<<${delimiter}"
+         cat
+         echo "${delimiter}"
+      } >> "$GITHUB_OUTPUT"
+   fi
+}
+
+banner () {
+   echo "=========================> MARKDOWN LINK CHECK <========================="
+}
+
+if [ "${#FILES[@]}" -eq 0 ]; then
+   banner
+   echo "No files matched. Nothing to check."
+   echo "No files matched." | write_output
+   exit 0
+fi
+
+echo "Checking ${#FILES[@]} file(s) with: markdown-link-check ${MLC_ARGS[*]}"
+
+FAILED=0
+for ((i = 0; i < ${#FILES[@]}; i += BATCH_SIZE)); do
+   if ! "$MLC_BIN" "${MLC_ARGS[@]}" "${FILES[@]:i:BATCH_SIZE}" >> "$OUTPUT" 2>&1; then
+      FAILED=1
+   fi
+done
+
+# markdown-link-check exits non-zero on dead links. The marker check also catches older versions that didn't.
+if grep -q "ERROR:" "$OUTPUT"; then
+   FAILED=1
+fi
+
+banner
+if [ "$FAILED" -ne 0 ]; then
+   cat "$OUTPUT"
+   echo
+   echo "[✖] markdown-link-check failed for at least one of ${#FILES[@]} file(s)."
+   echo "========================================================================="
+   write_output < "$OUTPUT"
+   exit 113
+fi
+
+echo
+echo "[✔] All links are good! Checked ${#FILES[@]} file(s)."
+echo
+echo "========================================================================="
+echo "[✔] All links are good!" | write_output
