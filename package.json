@@ -1,10 +1,10 @@
 {
   "name": "md-check-links",
   "version": "1.0.0",
+  "private": true,
+  "description": "Container dependencies for the md-check-links action",
+  "license": "MIT",
   "dependencies": {
-    "markdown-link-check": "^3.12.2"
-  },
-  "resolutions": {
-    "yarn": "1.22.22"
+    "markdown-link-check": "3.15.0"
   }
 }

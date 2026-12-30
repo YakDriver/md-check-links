@@ -46,6 +46,10 @@ inputs:
     required: true
     default: ''
 
+outputs:
+  mlc_output:
+    description: 'Checker output when links are dead, otherwise a one-line summary.'
+
 runs:
   using: 'docker'
   image: 'Dockerfile'
